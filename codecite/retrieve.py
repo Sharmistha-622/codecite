@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import re
 
+import numpy as np
 from rank_bm25 import BM25Okapi
 
 from .ingest import Chunk, chunk_repo
@@ -22,6 +23,11 @@ LOW_PRIORITY_WEIGHT = float(os.getenv("CODECITE_LOW_PRIORITY_WEIGHT", "0.4"))
 STOP = {"the", "a", "an", "of", "to", "in", "is", "it", "and", "or", "for", "on", "how",
         "does", "do", "what", "where", "which", "when", "this", "that", "with", "be",
         "self", "return", "if", "else", "none", "true", "false", "def", "import", "from"}
+
+# Embedding model for vector search. bge-small is small (~130 MB) and runs fine on a laptop CPU.
+EMBED_MODEL = os.getenv("CODECITE_EMBED_MODEL", "BAAI/bge-small-en-v1.5")
+# bge models are trained to put this instruction in front of a search query (not the documents).
+QUERY_PREFIX = "Represent this sentence for searching relevant passages: "
 
 
 def tokenize(text: str) -> list[str]:
@@ -41,7 +47,8 @@ class Retriever:
         # symbol + path are repeated in the indexed text so names weigh more
         docs = [tokenize(f"{c.symbol} {c.symbol} {c.path} {c.text}") for c in self.chunks]
         self.bm25 = BM25Okapi(docs)
-        self.collection = None
+        self.model = None      # the embedding model
+        self.vectors = None    # one embedding per chunk: shape (number of chunks, 384)
         if use_vector is None:
             use_vector = os.getenv("CODECITE_VECTOR", "1") == "1"
         if use_vector:
@@ -49,36 +56,44 @@ class Retriever:
 
     def _init_vector(self) -> None:
         try:
-            import chromadb
+            from sentence_transformers import SentenceTransformer
         except ImportError:
+            print("[codecite] sentence-transformers not installed: vector search off")
             return
-        try:
-            path = os.path.join(self.repo, ".codecite_index")
-            client = chromadb.PersistentClient(path=path)
-            col = client.get_or_create_collection("chunks")
-            if col.count() != len(self.chunks):
-                client.delete_collection("chunks")
-                col = client.get_or_create_collection("chunks")
-                for i in range(0, len(self.chunks), 200):
-                    batch = self.chunks[i:i + 200]
-                    col.add(ids=[c.id for c in batch],
-                            documents=[f"{c.header()}\n{c.text}" for c in batch])
-            self.collection = col
-        except Exception as e:  # embedding model download can fail offline
-            print(f"[codecite] vector search disabled: {e}")
-            self.collection = None
+        self.model = SentenceTransformer(EMBED_MODEL)
+
+        # Embedding 1,000+ chunks takes a minute, so save the result and reuse it next time.
+        cache_dir = os.path.join(self.repo, ".codecite_index")
+        cache = os.path.join(cache_dir, f"{EMBED_MODEL.replace('/', '_')}_{len(self.chunks)}.npy")
+        if os.path.exists(cache):
+            self.vectors = np.load(cache)
+            return
+        texts = [f"{c.header()}\n{c.text}"[:2000] for c in self.chunks]
+        self.vectors = self.model.encode(texts, normalize_embeddings=True,
+                                         batch_size=32, show_progress_bar=True)
+        os.makedirs(cache_dir, exist_ok=True)
+        np.save(cache, self.vectors)
 
     def search(self, query: str, k: int = 8) -> list[Chunk]:
         by_id = {c.id: c for c in self.chunks}
+
+        # 1) keyword ranking (BM25), with tests/ and docs/ pushed down
         scores = self.bm25.get_scores(tokenize(query))
         for i, c in enumerate(self.chunks):
             if c.path.startswith(LOW_PRIORITY_DIRS):
                 scores[i] *= LOW_PRIORITY_WEIGHT
-        bm25_rank = [self.chunks[i].id for i in sorted(range(len(scores)), key=lambda i: -scores[i])[:50]]
+        bm25_rank = [self.chunks[i].id for i in np.argsort(-scores)[:50]]
         rankings = [bm25_rank]
-        if self.collection is not None:
-            res = self.collection.query(query_texts=[query], n_results=50)
-            rankings.append(res["ids"][0])
+
+        # 2) meaning ranking (vectors): cosine similarity between question and every chunk.
+        #    Vectors are normalized to length 1, so a dot product IS the cosine similarity.
+        if self.vectors is not None:
+            q = self.model.encode([QUERY_PREFIX + query], normalize_embeddings=True)[0]
+            sims = self.vectors @ q
+            rankings.append([self.chunks[i].id for i in np.argsort(-sims)[:50]])
+
+        # 3) Reciprocal Rank Fusion: each list votes 1/(60 + position) for its chunks.
+        #    Uses positions, not raw scores, so BM25 and cosine never need to be on the same scale.
         fused: dict[str, float] = {}
         for ranking in rankings:
             for r, cid in enumerate(ranking):

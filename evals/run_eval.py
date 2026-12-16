@@ -40,7 +40,7 @@ def chunk_hits(chunk, gold):
 def run_retrieval(qs, repo, vector):
     from codecite.retrieve import Retriever
     r = Retriever(repo, use_vector=vector)
-    print(f"indexed {len(r.chunks)} chunks | vector search: {'on' if r.collection else 'off'}\n")
+    print(f"indexed {len(r.chunks)} chunks | vector search: {'on' if r.vectors is not None else 'off'}\n")
     h1 = h5 = mrr = 0.0
     for q in qs:
         res = r.search(q["question"], k=10)

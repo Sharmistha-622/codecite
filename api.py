@@ -19,7 +19,7 @@ class Question(BaseModel):
 @app.get("/health")
 def health():
     return {"repo": _retriever.repo, "chunks": len(_retriever.chunks),
-            "vector": _retriever.collection is not None}
+            "vector": _retriever.vectors is not None}
 
 
 @app.post("/ask")

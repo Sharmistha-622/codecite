@@ -1,4 +1,5 @@
 langgraph>=0.2
+numpy>=1.26
 langchain-core>=0.3
 openai>=1.40
 rank_bm25>=0.2.2
@@ -6,4 +7,4 @@ fastapi>=0.110
 uvicorn>=0.29
 python-dotenv>=1.0
 # optional: enables hybrid (BM25 + vector) retrieval
-chromadb>=0.5
+sentence-transformers>=3.0
