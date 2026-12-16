@@ -15,6 +15,10 @@ from .ingest import Chunk, chunk_repo
 
 _CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 _WORD = re.compile(r"[A-Za-z0-9]+")
+# Tests and docs describe code in plain English, so they often beat the real
+# source code on keyword match. Their scores are multiplied by this weight.
+LOW_PRIORITY_DIRS = ("tests/", "docs/")
+LOW_PRIORITY_WEIGHT = float(os.getenv("CODECITE_LOW_PRIORITY_WEIGHT", "0.4"))
 STOP = {"the", "a", "an", "of", "to", "in", "is", "it", "and", "or", "for", "on", "how",
         "does", "do", "what", "where", "which", "when", "this", "that", "with", "be",
         "self", "return", "if", "else", "none", "true", "false", "def", "import", "from"}
@@ -67,6 +71,9 @@ class Retriever:
     def search(self, query: str, k: int = 8) -> list[Chunk]:
         by_id = {c.id: c for c in self.chunks}
         scores = self.bm25.get_scores(tokenize(query))
+        for i, c in enumerate(self.chunks):
+            if c.path.startswith(LOW_PRIORITY_DIRS):
+                scores[i] *= LOW_PRIORITY_WEIGHT
         bm25_rank = [self.chunks[i].id for i in sorted(range(len(scores)), key=lambda i: -scores[i])[:50]]
         rankings = [bm25_rank]
         if self.collection is not None:

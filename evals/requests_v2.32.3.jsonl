@@ -10,3 +10,4 @@
 {"id": "q10", "question": "How can I read a large download piece by piece instead of loading it all into memory?", "gold": [["src/requests/models.py", 799]]}
 {"id": "q11", "question": "How does the library work out the length of a file-like object to set Content-Length?", "gold": [["src/requests/utils.py", 135]]}
 {"id": "q12", "question": "Where are login credentials read from the user's netrc file?", "gold": [["src/requests/utils.py", 204]]}
+{"id": "q13", "question": "How do I use a Session object to persist cookies across requests? Show an example.", "gold": [["docs/user/advanced.rst", 10]]}
