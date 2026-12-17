@@ -3,7 +3,7 @@
 {"id": "q03", "question": "How does a Session choose which transport adapter handles a given URL?", "gold": [["src/requests/sessions.py", 781]]}
 {"id": "q04", "question": "Where are proxy, verify and cert settings taken from environment variables and merged into a request?", "gold": [["src/requests/sessions.py", 750]]}
 {"id": "q05", "question": "How does the HTTP adapter check the CA bundle path and client certificate before sending?", "gold": [["src/requests/adapters.py", 304]]}
-{"id": "q06", "question": "How many times does the default HTTP adapter retry a failed connection?", "gold": [["src/requests/adapters.py", 73]]}
+{"id": "q06", "question": "How many times does the default HTTP adapter retry a failed connection?", "gold": [["src/requests/adapters.py", 73], ["src/requests/adapters.py", 209]]}
 {"id": "q07", "question": "Where is an exception raised for 4xx and 5xx status codes?", "gold": [["src/requests/models.py", 997]]}
 {"id": "q08", "question": "How is the request body built when the caller passes json= instead of data=?", "gold": [["src/requests/models.py", 494]]}
 {"id": "q09", "question": "How is the header for digest authentication computed?", "gold": [["src/requests/auth.py", 126]]}

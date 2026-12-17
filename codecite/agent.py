@@ -9,6 +9,7 @@ agent rewrites the question in the vocabulary of the code and searches again.
 """
 from __future__ import annotations
 
+import re
 from typing import TypedDict
 
 from langgraph.graph import END, StateGraph
@@ -34,7 +35,36 @@ class State(TypedDict, total=False):
 
 
 def _fmt(chunks: list[Chunk]) -> str:
+    """Numbered snippets, for the grader (it answers with snippet numbers)."""
     return "\n\n".join(f"[{i}] {c.header()}\n```\n{c.text.rstrip()}\n```" for i, c in enumerate(chunks))
+
+
+def _fmt_sources(chunks: list[Chunk]) -> str:
+    """Snippets labelled by file path only, for the answer writer. Without numbers, the
+    model has nothing to cite except the real path, so it cites [path:start-end]."""
+    return "\n\n".join(f"Source: {c.header()}\n```\n{c.text.rstrip()}\n```" for c in chunks)
+
+
+# Matches index-style citations like [0], [1:282-300] or [snippet 2]. The lookbehind skips
+# code such as headers[0] or x)[1], so only standalone brackets are rewritten.
+_INDEX_CITE = re.compile(r"(?<![\w\])])\[(?:snippet\s*)?(\d+)(?:\s*:\s*(\d+)\s*[-–]\s*(\d+))?\]", re.I)
+
+
+def normalize_citations(answer: str, evidence: list[Chunk]) -> tuple[str, int]:
+    """Safety net: if the model still cites by snippet number, rewrite it to [path:start-end]."""
+    count = 0
+
+    def repl(m: re.Match) -> str:
+        nonlocal count
+        i = int(m.group(1))
+        if i >= len(evidence):
+            return m.group(0)  # not a real snippet number: leave it alone
+        c = evidence[i]
+        start, end = (int(m.group(2)), int(m.group(3))) if m.group(2) else (c.start, c.end)
+        count += 1
+        return f"[{c.path}:{start}-{end}]"
+
+    return _INDEX_CITE.sub(repl, answer), count
 
 
 def build(retriever: Retriever):
@@ -83,23 +113,26 @@ def build(retriever: Retriever):
                               "Try naming a function, file or error message.",
                     "trace": s["trace"] + ["generate: no evidence, declined"]}
         ans = chat(
-            "You answer questions about a codebase using ONLY the snippets given. "
-            "After every claim, cite the snippet as [path:start-end] using the exact path and "
-            "line range shown in its header (you may narrow the range). "
-            "If the snippets don't fully answer the question, say what is missing. Be concise.",
-            f"Question: {s['question']}\n\nSnippets:\n{_fmt(ev)}",
+            "You answer questions about a codebase using ONLY the sources given. "
+            "After every claim, cite its source as [path:start-end], copying the path and line "
+            "range from the 'Source:' line (you may narrow the range). "
+            "Example: [src/requests/sessions.py:127-157]. Always write the full file path. "
+            "If the sources don't fully answer the question, say what is missing. Be concise.",
+            f"Question: {s['question']}\n\nSources:\n{_fmt_sources(ev)}",
         )
         return {"answer": ans, "trace": s["trace"] + ["generate"]}
 
     def verify(s: State) -> State:
-        cs = cit.verify(cit.parse(s.get("answer", "")), s.get("evidence", []))
+        ev = s.get("evidence", [])
+        ans, fixed = normalize_citations(s.get("answer", ""), ev)
+        cs = cit.verify(cit.parse(ans), ev)
         bad = [c for c in cs if not c.supported]
-        ans = s.get("answer", "")
         if bad:
             ans += "\n\n⚠️ Unverified citations (not in retrieved evidence): " + \
                    ", ".join(f"{c.path}:{c.start}-{c.end}" for c in bad)
         return {"answer": ans, "citations": [c.__dict__ for c in cs],
-                "trace": s["trace"] + [f"verify: {len(cs) - len(bad)}/{len(cs)} citations supported"]}
+                "trace": s["trace"] + [f"verify: {len(cs) - len(bad)}/{len(cs)} citations supported"
+                                       + (f" ({fixed} rewritten from snippet numbers)" if fixed else "")]}
 
     g = StateGraph(State)
     for name, fn in [("retrieve", retrieve), ("grade", grade), ("rewrite", rewrite),
