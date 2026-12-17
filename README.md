@@ -64,9 +64,12 @@ python evals/run_eval.py external --answers evals/code0_answers.jsonl
 
 | System | Grounded answers | Citations backed by evidence |
 |---|---|---|
-| CodeCite agent | | |
-| Code0 Chat | | n/a |
+| CodeCite agent (gpt-4o-mini), first run | 6/13 (46%) | 10/10 (100%) |
+| + citation-format fix and q06 label fix | 12/13 (92%) | 29/29 (100%) |
+| Code0 Chat | _coming next_ | n/a |
 
+**Known failure: q07** ("where is an exception raised for 4xx/5xx?"). Retrieval ranks
+`status_codes.py` above `Response.raise_for_status`, so the agent never sees the right code.
 ## Built with CodeZero AI IDE
 
 Developed in VS Code with [CodeZero AI IDE](https://marketplace.visualstudio.com/items?itemName=frigga.code0).
