@@ -1,0 +1,44 @@
+Pass stream=True, then read the body in chunks with Response.iter_content(), or line by line with iter_lines(). Use the response in a with block so the connection is released when you're done.
+
+pythonimport requests
+
+with requests.get(url, stream=True) as r:
+    r.raise_for_status()
+    with open("big.bin", "wb") as f:
+        for chunk in r.iter_content(chunk_size=64 * 1024):
+            f.write(chunk)
+This comes from the local checkout of psf/requests, which is at v2.32.3 with no uncommitted source changes.
+
+1. Without stream=True, the whole body is read straight away.
+
+Session.send does if not stream: r.content (src/requests/sessions.py:745-746), which downloads everything before you get the response back.
+stream defaults to False (src/requests/sessions.py:163 and :414). The parameter is documented as "whether to immediately download the response content" (src/requests/sessions.py:548-549).
+The adapter opens the urllib3 response with preload_content=False (src/requests/adapters.py:674), so nothing is read eagerly at that level. Only the r.content call above forces the full read.
+2. .content and .text join everything into one bytes object.
+
+.content does b"".join(self.iter_content(CONTENT_CHUNK_SIZE)) (src/requests/models.py:902). Touching .content, .text or .json() on a streamed response therefore loads the whole body anyway.
+apparent_encoding reads self.content too (src/requests/models.py:793). That's how .text can end up loading everything when no encoding is known.
+3. iter_content(chunk_size) is the chunked reader.
+
+Its docstring says that with stream=True it "avoids reading the content at once into memory for large responses" (src/requests/models.py:799-804).
+It reads through urllib3's self.raw.stream(chunk_size, decode_content=True) (src/requests/models.py:818-820). gzip/deflate are decoded on the fly, so chunk_size is the amount read, not necessarily the length of each chunk you get.
+chunk_size=None with stream=True gives you data in whatever sizes it arrives (src/requests/models.py:806-810). A non-int value raises TypeError (src/requests/models.py:841-844).
+The default chunk_size is 1 byte (src/requests/models.py:799), which is very slow for large files, so always pass one. Iterating the response directly (for chunk in r) uses 128 bytes (src/requests/models.py:750-752).
+Network errors during the read come back as requests exceptions: ChunkedEncodingError, ContentDecodingError, ConnectionError and SSLError (src/requests/models.py:821-828).
+4. iter_lines() is for line-based data (logs, NDJSON, server-sent events).
+
+It's built on iter_content (src/requests/models.py:869-871) and carries a partial last line over to the next chunk (src/requests/models.py:880-888).
+The default chunk size is ITER_CHUNK_SIZE = 512 (src/requests/models.py:81), and you can pass a custom delimiter (src/requests/models.py:875-876).
+It is documented as not reentrant-safe (src/requests/models.py:864).
+5. A stream can only be read once.
+
+When the generator finishes it sets _content_consumed = True (src/requests/models.py:837).
+Calling iter_content again after that raises StreamConsumedError (src/requests/models.py:839-840). Accessing .content raises RuntimeError (src/requests/models.py:896-897).
+6. Release the connection.
+
+Response supports with and calls close() on exit (src/requests/models.py:705-709).
+close() closes raw if it wasn't fully read, then returns the connection to the pool (src/requests/models.py:1032-1037). This matters if you stop reading early.
+7. Lower level: r.raw.
+
+r.raw is the file-like urllib3 response, and the code says it requires stream=True (src/requests/models.py:671-674).
+It's useful with shutil.copyfileobj(r.raw, f). Unlike iter_content, it does not decode gzip/deflate unless you call r.raw.read(decode_content=True) yourself.

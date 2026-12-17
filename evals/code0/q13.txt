@@ -1,0 +1,31 @@
+A Session keeps one cookie jar for its whole lifetime. Cookies that any response sets go into that jar and are sent automatically on later requests. You don't need to do anything special: make your requests through the same Session object.
+
+Example
+pythonimport requests
+
+with requests.Session() as s:
+    # 1. The server sets a cookie; the session stores it.
+    s.get("https://httpbin.org/cookies/set/sessioncookie/123456789")
+
+    # 2. The cookie is sent back automatically on the next request.
+    r = s.get("https://httpbin.org/cookies")
+    print(r.json())          # {'cookies': {'sessioncookie': '123456789'}}
+
+    # 3. You can read or set cookies in the jar yourself.
+    print(s.cookies.get("sessioncookie"))     # '123456789'
+    s.cookies.set("theme", "dark", domain="httpbin.org")
+
+    # 4. A cookie passed to one request is sent only on that request.
+    r = s.get("https://httpbin.org/cookies", cookies={"once": "yes"})
+    print("once" in s.cookies)                # False
+How it works (sources in src/requests/)
+The session creates one jar. Session.__init__ sets self.cookies = cookiejar_from_dict({}), which makes an empty RequestsCookieJar. The comment above it says this jar holds "all currently outstanding cookies set on this session" (sessions.py:440-444).
+Cookies from responses are saved into that jar. After the adapter sends a request, Session.send runs the "Persist cookies" block. It pulls cookies from any responses in r.history, then from the final response, into self.cookies (sessions.py:712-718).
+Cookies set during redirects are kept too. On each redirect hop, the new request gets the old response's cookies plus the session's cookies (sessions.py:240-242). Each redirect response's cookies are then saved into self.cookies (sessions.py:276).
+The extraction itself: extract_cookies_to_jar wraps the request and response in mock objects and calls the standard library's jar.extract_cookies(...). That applies the normal http.cookiejar rules for domain, path and expiry (cookies.py:124-137).
+Session cookies are attached to every outgoing request. prepare_request merges self.cookies with that request's own cookies= into a new RequestsCookieJar (sessions.py:467-476).
+Why a per-request cookie isn't kept: that merge goes into a new jar (merge_cookies(RequestsCookieJar(), self.cookies), sessions.py:474-475). self.cookies is never changed, so a cookie passed with cookies= on one call is not stored. To keep a cookie, set it on s.cookies. merge_cookies accepts either a dict or a CookieJar (cookies.py:542-561).
+The jar works like a dictionary. RequestsCookieJar subclasses both cookielib.CookieJar and MutableMapping (cookies.py:176). It adds get(name, default, domain, path) (cookies.py:194) and set(name, value, **kwargs) (cookies.py:206), which are the calls in step 3 of the example.
+The jar can be pickled with the session. "cookies" is listed in Session.__attrs__ (sessions.py:375-388), which is used to pickle a Session. A pickled session therefore keeps its cookies.
+The context manager closes the session. with requests.Session() as s: calls close() on exit (sessions.py:451-455). The same usage appears in the class docstring (sessions.py:370-372).
+All citations come from the files in this checkout, which has no uncommitted changes to src/requests/.

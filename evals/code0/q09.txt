@@ -1,0 +1,37 @@
+The digest Authorization header is built by HTTPDigestAuth.build_digest_header in src/requests/auth.py. I read this from the local checkout, because this repository isn't in the code index yet.
+
+1. Getting the server's challenge
+When a 4xx response arrives, handle_401 reads its WWW-Authenticate header (src/requests/auth.py:258). If that header contains "digest" and fewer than 2 attempts have been made, it removes the Digest prefix and turns the rest into a dict stored in self._thread_local.chal (src/requests/auth.py:260-263).
+It then copies the request, carries over cookies from the response (src/requests/auth.py:269-271), sets Authorization to the result of build_digest_header(prep.method, prep.url) and resends (src/requests/auth.py:273-276).
+If a nonce is already saved from an earlier exchange, __call__ builds the header straight away, without waiting for a 401 first (src/requests/auth.py:289-290).
+All of this state is kept per thread in threading.local() (src/requests/auth.py:114, src/requests/auth.py:116-124).
+2. Reading the challenge fields
+realm and nonce must be present. qop, algorithm and opaque are optional (src/requests/auth.py:131-135).
+3. Choosing the hash function
+If no algorithm is given, it defaults to MD5. Otherwise the name is uppercased (src/requests/auth.py:138-141).
+MD5 and MD5-SESS use hashlib.md5, SHA uses sha1, SHA-256 uses sha256 and SHA-512 uses sha512. Each returns a hex digest of the UTF-8 encoded input (src/requests/auth.py:143-174).
+KD(s, d) is defined as hash(f"{s}:{d}") (src/requests/auth.py:176).
+For any other algorithm the method returns None, so no usable header is produced (src/requests/auth.py:178-179).
+4. Working out the URI
+The URI is the URL path, or / if the path is empty, plus ?query if there is one (src/requests/auth.py:183-187).
+5. Computing HA1 and HA2
+A1 = username:realm:password and A2 = method:path (src/requests/auth.py:189-190).
+HA1 = H(A1) and HA2 = H(A2) (src/requests/auth.py:192-193).
+6. Nonce count and client nonce
+nonce_count goes up by one when the same nonce is reused and goes back to 1 for a new nonce. nc is that count as 8 hex digits (src/requests/auth.py:195-199).
+cnonce is the first 16 hex characters of SHA-1 over the count, the nonce, time.ctime() and 8 random bytes (src/requests/auth.py:200-205).
+For MD5-SESS, HA1 is recomputed as H(HA1:nonce:cnonce) (src/requests/auth.py:206-207).
+7. Computing the response digest
+With no qop: response = KD(HA1, nonce:HA2) (src/requests/auth.py:209-210).
+With qop set to auth, or a list that includes auth: response = KD(HA1, nonce:nc:cnonce:auth:HA2) (src/requests/auth.py:211-213).
+Any other qop, such as auth-int alone, returns None because it isn't implemented (src/requests/auth.py:214-216).
+The nonce is saved as last_nonce for reuse on later requests (src/requests/auth.py:218).
+8. Assembling the header
+It always contains username, realm, nonce, uri and response (src/requests/auth.py:221-224).
+opaque and algorithm are added if the server sent them (src/requests/auth.py:225-228).
+digest is added only if entdig is set, which never happens because it is fixed at None (src/requests/auth.py:182, src/requests/auth.py:229-230).
+If qop was present, the header always says qop="auth", followed by nc (unquoted) and cnonce (src/requests/auth.py:231-232).
+The result is returned as "Digest " + base (src/requests/auth.py:234).
+Limits worth knowing
+Unsupported options: if the server asks for an algorithm or qop that isn't supported, build_digest_header returns None. handle_401 doesn't check for this and assigns it to the Authorization header anyway (src/requests/auth.py:273).
+Retry limit: the 401 retry happens only once per request, controlled by num_401_calls (src/requests/auth.py:260). The counter is reset after redirects (src/requests/auth.py:236-239) and after the final response (src/requests/auth.py:282)

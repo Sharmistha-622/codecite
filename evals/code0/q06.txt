@@ -1,0 +1,24 @@
+Zero times. By default, the HTTP adapter does not retry a failed connection. Every claim below comes from the local checkout of psf/requests at v2.32.3, which has no uncommitted changes under src/.
+
+The default is 0.
+   src/requests/adapters.py:73 sets DEFAULT_RETRIES = 0.
+
+The constructor uses that default.
+   src/requests/adapters.py:206 declares max_retries=DEFAULT_RETRIES in HTTPAdapter.__init__.
+
+The default becomes a zero-retry urllib3 Retry, with read retries turned off.
+src/requests/adapters.py:209-210: when max_retries == DEFAULT_RETRIES, the adapter sets self.max_retries = Retry(0, read=False).
+src/requests/adapters.py:211-212: any other value is converted with Retry.from_int(max_retries).
+The setting is passed to urllib3 on every request.
+   src/requests/adapters.py:676 passes retries=self.max_retries to conn.urlopen(...) inside HTTPAdapter.send.
+
+The first failure becomes an exception straight away.
+   With nothing left to retry, urllib3 raises MaxRetryError. Requests turns it into ConnectTimeout, RetryError, ProxyError, SSLError or ConnectionError (src/requests/adapters.py:684-700). ProtocolError and OSError are also raised as ConnectionError (src/requests/adapters.py:681-682).
+
+The docstring says the same thing.
+   src/requests/adapters.py:177-183 reads: "By default, Requests does not retry failed connections." It also says retries only ever cover failed DNS lookups, socket connections and connection timeouts, never requests where data has reached the server.
+
+Sessions use the default.
+   src/requests/sessions.py:448-449 mounts a bare HTTPAdapter() for both https:// and http://, so a normal Session (and requests.get(...)) gets the zero-retry behaviour.
+
+To turn retries on: pass an integer, as in the docstring example at src/requests/adapters.py:190 (HTTPAdapter(max_retries=3)). For finer control, pass a urllib3 Retry object instead (src/requests/adapters.py:181-183).

@@ -1,0 +1,17 @@
+The default maximum is 30 redirects. I read this from the local checkout of psf/requests at v2.32.3.
+
+The constant is defined in src/requests/models.py:79:
+python   DEFAULT_REDIRECT_LIMIT = 30
+It is imported into sessions at src/requests/sessions.py:34.
+Each Session uses it as its default in Session.__init__, at src/requests/sessions.py:430-434:
+python   #: Maximum number of redirects allowed. If the request exceeds this
+   #: limit, a :class:`TooManyRedirects` exception is raised.
+   #: This defaults to requests.models.DEFAULT_REDIRECT_LIMIT, which is
+   #: 30.
+   self.max_redirects = DEFAULT_REDIRECT_LIMIT
+The limit is checked while following redirects in SessionRedirectMixin.resolve_redirects, at src/requests/sessions.py:190-193:
+python   if len(resp.history) >= self.max_redirects:
+       raise TooManyRedirects(
+           f"Exceeded {self.max_redirects} redirects.", response=resp
+       )
+You can change the limit for a session by setting the attribute, for example s.max_redirects = 5. The test suite does this at tests/test_requests.py:252.

@@ -16,6 +16,7 @@ grounded when it cites a range that contains a gold line.
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import os
 import sys
@@ -54,13 +55,46 @@ def run_retrieval(qs, repo, vector):
     print(f"\nhit@1 {h1/n:.0%}   hit@5 {h5/n:.0%}   MRR {mrr/n:.2f}   (n={n})")
 
 
-def score_answers(qs, answers, evidence_by_id=None):
+_trees: dict = {}
+
+
+def gold_span(repo, path, line):
+    """Widen a gold line to the whole function/method/class that contains it.
+
+    A gold label like utils.py:204 marks where get_netrc_auth starts. A precise
+    citation such as utils.py:228-232 (inside that function) is just as correct,
+    so it should count. Lines outside any def (module constants) stay a single line.
+    """
+    full = os.path.join(repo, path)
+    if not path.endswith(".py") or not os.path.exists(full):
+        return line, line
+    if full not in _trees:
+        with open(full, encoding="utf-8") as f:
+            _trees[full] = ast.parse(f.read())
+    best = None
+    for node in ast.walk(_trees[full]):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            start = min([node.lineno] + [d.lineno for d in node.decorator_list])
+            if start <= line <= node.end_lineno and (best is None or node.end_lineno - start < best[1] - best[0]):
+                best = (start, node.end_lineno)
+    return best or (line, line)
+
+
+def hits_gold(citations, gold, repo, strict):
+    for path, line in gold:
+        start, end = (line, line) if strict else gold_span(repo, path, line)
+        if any(cit._same_file(c.path, path) and c.start <= end and c.end >= start for c in citations):
+            return True
+    return False
+
+
+def score_answers(qs, answers, evidence_by_id=None, repo=None, strict=False):
     grounded = total_c = supported_c = 0
     rows = []
     for q in qs:
         a = answers.get(q["id"], "")
         cs = cit.parse(a)
-        ok = any(cit.covers(cs, g[0], g[1]) for g in q["gold"])
+        ok = hits_gold(cs, q["gold"], repo, strict)
         grounded += ok
         if evidence_by_id is not None:
             cs = cit.verify(cs, evidence_by_id.get(q["id"], []))
@@ -91,7 +125,7 @@ def run_agent(qs, repo, vector):
         for o in out:
             f.write(json.dumps(o) + "\n")
     print()
-    score_answers(qs, answers, evidence)
+    score_answers(qs, answers, evidence, repo=repo)
 
 
 if __name__ == "__main__":
@@ -101,6 +135,8 @@ if __name__ == "__main__":
     p.add_argument("--questions", default=os.path.join(HERE, "requests_v2.32.3.jsonl"))
     p.add_argument("--answers", help="JSONL of {id, answer} for external mode")
     p.add_argument("--no-vector", action="store_true", help="BM25 only")
+    p.add_argument("--strict", action="store_true",
+                   help="old scoring: a citation must contain the exact gold line")
     a = p.parse_args()
     qs = load(a.questions)
     if a.mode == "retrieval":
@@ -110,4 +146,5 @@ if __name__ == "__main__":
     else:
         if not a.answers:
             sys.exit("--answers is required for external mode")
-        score_answers(qs, {r["id"]: r["answer"] for r in load(a.answers)})
+        print(f"scoring: {'strict (exact gold line)' if a.strict else 'gold line widened to its enclosing function'}\n")
+        score_answers(qs, {r["id"]: r["answer"] for r in load(a.answers)}, repo=a.repo, strict=a.strict)

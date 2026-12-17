@@ -1,0 +1,34 @@
+The main place is Session.merge_environment_settings in src/requests/sessions.py. Session.request calls it before sending. One correction to the question: only proxies and verify are read from environment variables. cert is never read from the environment; it is only merged with the session's value.
+
+1. Where the merge is triggered
+src/requests/sessions.py:579-581: Session.request calls self.merge_environment_settings(prep.url, proxies, stream, verify, cert) once the request has been prepared.
+src/requests/sessions.py:584-589: the dict it returns is added to send_kwargs with send_kwargs.update(settings) and passed to self.send(...).
+2. merge_environment_settings, src/requests/sessions.py:750-779
+Gate (line 757): environment variables are only read when self.trust_env is true.
+Proxies (lines 759-762):
+It takes no_proxy from the proxies passed with the request, if any.
+It calls get_environ_proxies(url, no_proxy=no_proxy).
+It adds each environment proxy with proxies.setdefault(k, v), so a proxy passed explicitly always wins over the environment.
+Verify (lines 766-771): only when verify is True or verify is None, it is replaced by REQUESTS_CA_BUNDLE, then CURL_CA_BUNDLE (the cURL fallback), then the original value. An explicit verify=False or a CA bundle path is never overridden.
+Cert: nothing in this method reads the environment for cert.
+Merge with the session (lines 774-777): proxies, stream, verify and cert each go through merge_setting(request_value, self.<attr>).
+Return (line 779): {"proxies", "stream", "verify", "cert"}.
+3. merge_setting precedence, src/requests/sessions.py:61-88
+If one side is None, the other side is used (lines 67-71).
+For values that are not dicts, like verify and cert, the request's value wins (lines 73-77).
+For dicts like proxies, the session dict is overlaid with the request dict (lines 79-80). Keys set to None are then removed (lines 84-86).
+The order of precedence is: request argument, then environment, then session attribute. One side effect follows from this. Because the environment is folded into the request-level value before the session merge, an environment verify path overrides session.verify when the request's verify is None.
+
+4. How the environment proxies are read, src/requests/utils.py
+get_environ_proxies (lines 826-835) returns {} if the URL should bypass proxies. Otherwise it returns getproxies(), which comes from the standard library through compat.py:82 and reads the *_proxy / *_PROXY variables.
+should_bypass_proxies (lines 765-823):
+It reads no_proxy, trying lowercase before uppercase (lines 774-775, 780-781).
+It matches the hostname against IP/CIDR entries (lines 793-801) and against hostname and host:port suffixes (lines 803-811).
+Finally it calls proxy_bypass with no_proxy temporarily set in the environment (lines 813-818).
+5. Other places environment proxies come in
+Session.send, src/requests/sessions.py:680-684: verify and cert simply default to the session values. If no proxies were passed, resolve_proxies(request, self.proxies, self.trust_env) is called. This is the path for code that calls send() directly and skips request().
+Redirects, src/requests/sessions.py:302-316: rebuild_proxies calls resolve_proxies again for each redirect target.
+resolve_proxies, src/requests/utils.py:864-888: when trust_env is on and the URL isn't bypassed, it adds the environment proxy for the URL's scheme (or the all proxy) with setdefault (lines 881-887).
+All of this comes from this machine's working tree. The only uncommitted item is the .codecite_index/ directory, which doesn't affect these files.
+
+23s · 3.7k tokens · 7 tools

@@ -1,0 +1,24 @@
+The check happens in HTTPAdapter.cert_verify, which send calls once it has a connection and before the request goes out. Everything below is from src/requests/adapters.py in your local checkout.
+
+How it gets called
+send first gets a connection with get_connection_with_tls_context(request, verify, proxies=proxies, cert=cert) (lines 633–635). It then calls self.cert_verify(conn, request.url, verify, cert) (line 639), and only after that builds the URL and headers.
+Before that, get_connection_with_tls_context picks the connection pool using build_connection_pool_key_attributes (line 468). That method hands off to _urllib3_request_context (line 444). This step sorts verify and cert into pool settings, but it never checks that the files exist:
+verify=False sets cert_reqs="CERT_NONE" (lines 110–112).
+verify=True uses a CA bundle loaded once when the module is imported (lines 80–83, 113–114).
+A string verify becomes ca_certs if it's a file, or ca_cert_dir if it's a directory (lines 115–119).
+The client cert becomes cert_file, plus key_file if you passed a 2-tuple (lines 121–128).
+Checking the CA bundle path (cert_verify, lines 316–340)
+Only for HTTPS with verification on: the check runs only when the URL starts with https (any case) and verify is truthy. It then sets conn.cert_reqs = "CERT_REQUIRED" (lines 316–317).
+verify=True skips the check: a CA bundle is only loaded when verify is not True. The connection already has the default certificates, and skipping avoids a slow load_verify_locations() call (lines 319–323).
+A string path must exist: if os.path.exists(cert_loc) is false, it raises OSError("Could not find a suitable TLS CA certificate bundle, invalid path: ...") (lines 325–331).
+File or directory: a file goes to conn.ca_certs, a directory to conn.ca_cert_dir (lines 333–336).
+Otherwise verification is off: for plain HTTP, or when verify is falsy, it sets cert_reqs="CERT_NONE" and clears ca_certs and ca_cert_dir (lines 337–340).
+Checking the client certificate (cert_verify, lines 342–357)
+This part runs whenever cert is truthy, whatever the scheme or verify value.
+
+Splitting the value: anything other than a string (e.g. a tuple) is read as (cert_file, key_file). A plain string is the cert file only, with key_file = None (lines 343–348).
+The cert file must exist: if not, it raises OSError("Could not find the TLS certificate file, invalid path: ...") (lines 349–353).
+The key file must exist if one was given: if not, it raises OSError("Could not find the TLS key file, invalid path: ...") (lines 354–357).
+Notes
+These checks only test that each path exists, using os.path.exists. They don't check whether the file is a valid PEM bundle or key; any parsing errors come later from urllib3/ssl when the connection is made.
+The existing tests check these three error messages in tests/test_requests.py (lines 933, 943, 950).

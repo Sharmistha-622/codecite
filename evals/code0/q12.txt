@@ -1,0 +1,22 @@
+Netrc credentials are read by one function, get_netrc_auth in src/requests/utils.py. The Session class calls it from two places. Everything below comes from this machine's checkout of the code.
+
+Where the file is read: get_netrc_auth
+Which files it looks for (src/requests/utils.py:61): NETRC_FILES = (".netrc", "_netrc").
+Where it looks:
+If the NETRC environment variable is set, it checks only that path (utils.py:207-209).
+Otherwise it checks ~/.netrc, then ~/_netrc (utils.py:210-211).
+Finding the file (utils.py:218-233): each candidate goes through os.path.expanduser, and the first one that exists is used (utils.py:227-229).
+If $HOME can't be resolved, expanduser raises KeyError and the function returns None (utils.py:219-225).
+If no file is found, it also returns None (utils.py:232-233).
+Matching the host (utils.py:235-242): it parses the URL and drops any port from the netloc, so example.com:8080 matches the example.com entry.
+Reading the credentials (utils.py:245-249):
+It calls the standard library's netrc(netrc_path).authenticators(host), which returns (login, account, password).
+It returns (login, password). If login is empty, it uses account as the username instead (utils.py:248).
+Errors (utils.py:250-254): a NetrcParseError or OSError (for example, a file it isn't allowed to read) is ignored unless raise_errors=True. ImportError and AttributeError are also caught, for App Engine (utils.py:256-257).
+Where it's called: src/requests/sessions.py
+When a request is prepared (sessions.py:478-481): netrc is used only if trust_env is true and no auth was given, either on the request (request.auth) or on the session (self.auth). Auth you pass yourself always takes priority over netrc.
+On redirects, in rebuild_auth (sessions.py:297-300):
+If the redirect goes to a different host, the existing Authorization header is removed first (sessions.py:290-295).
+Netrc is then checked again for the new URL. This only happens when trust_env is true.
+If an entry exists for the new host, it is applied with prepare_auth.
+The import of get_netrc_auth into sessions.py is at sessions.py:46. The documented search order (~/.netrc, ~/_netrc, or NETRC) is in docs/user/quickstart.rst:222-224.

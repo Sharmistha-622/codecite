@@ -1,0 +1,20 @@
+With json=, the body is built in one place: PreparedRequest.prepare_body in src/requests/models.py. Everything below comes from the local checkout, which is at v2.32.3 with no uncommitted changes under src/.
+
+How the argument gets there
+requests.post(url, data=None, json=None, …) passes json straight through to request() (src/requests/api.py:103, :115). Session.post does the same with self.request (src/requests/sessions.py:626, :637), and Session.request passes it to Request (sessions.py:569).
+Session.prepare_request creates a PreparedRequest and calls p.prepare(..., data=request.data, json=request.json, ...) (sessions.py:483-489).
+PreparedRequest.prepare calls self.prepare_body(data, files, json) (models.py:370). This runs after the headers are prepared (:368) and before auth (:371). Auth runs last so that schemes like OAuth can sign the finished body (comment at :373-374).
+Inside prepare_body (models.py:494-570)
+JSON is used only if data is falsy: if not data and json is not None: (:504). If you pass both, a non-empty data wins and json is silently ignored. An empty data such as {} or "" does not block json.
+Content type: content_type is set to "application/json" (:507).
+Serialisation: body = complexjson.dumps(json, allow_nan=False) (:510). complexjson is requests.compat.json (models.py:38). That is simplejson when it is installed and the standard library json otherwise (src/requests/compat.py:45-52).
+NaN/Infinity are rejected: because of allow_nan=False, a value like float('nan') raises ValueError. This is re-raised as InvalidJSONError with the request attached (:511-512).
+Encoded to bytes: if dumps returned str, it is encoded as UTF-8 (:514-515), since urllib3 needs a bytes-like body (comment at :505-506).
+Not a stream: is_stream checks data, not json (:517-522). With data=None it is false, so the code goes to the else branch (:552).
+files is checked first (:554). If you pass files=, _encode_files(files, data) replaces the JSON body and content type. JSON and multipart don't mix.
+With no files and no data, the JSON body is kept (:557 is skipped).
+Content-Length: prepare_content_length(body) (:564) sets Content-Length from super_len(body), the byte length of the encoded JSON (:572-579).
+Content-Type: it is added only if the caller didn't set one (:566-568). A Content-Type you pass yourself is kept, and the body is still JSON-encoded.
+Result: the bytes are stored as self.body = body (:570).
+In short
+json=obj becomes json.dumps(obj, allow_nan=False) encoded as UTF-8 bytes, with Content-Length set and Content-Type: application/json added unless you already set one. A non-empty data= or any files= makes json be ignored without an error.

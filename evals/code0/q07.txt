@@ -1,0 +1,19 @@
+he exception is raised in Response.raise_for_status(). Requests never calls it on its own: a 4xx or 5xx response comes back as a normal Response, and you only get an exception if you call raise_for_status() yourself. (This comes from your local checkout, not the index.)
+
+The raising code — src/requests/models.py
+
+src/requests/models.py:997 defines def raise_for_status(self):.
+src/requests/models.py:1001-1011 turns self.reason into text. If it is bytes, it tries UTF-8 first and falls back to ISO-8859-1.
+src/requests/models.py:1013-1016: for 400 <= self.status_code < 500, the message is "{status} Client Error: {reason} for url: {url}".
+src/requests/models.py:1018-1021: for 500 <= self.status_code < 600, the message is "{status} Server Error: {reason} for url: {url}".
+src/requests/models.py:1023-1024: if a message was built, it runs raise HTTPError(http_error_msg, response=self). Any other status code (1xx, 2xx, 3xx, or 600 and up) leaves the message empty, so nothing is raised.
+The exception class — src/requests/exceptions.py
+
+src/requests/exceptions.py:55-56: HTTPError is a subclass of RequestException.
+src/requests/exceptions.py:12 and :17-24: RequestException is a subclass of IOError. Its __init__ takes the response= keyword argument and saves it as .response. If no request is passed, it also sets .request from response.request. So the exception you catch gives you both the response and the request.
+The only other caller in the library — Response.ok
+
+src/requests/models.py:754-767: the ok property calls self.raise_for_status() (line 764). It catches the HTTPError (line 765) and returns False, or returns True if nothing was raised. So ok is False for exactly the cases that raise_for_status() would raise for. I searched src/requests and found no other call to raise_for_status().
+Public export
+
+src/requests/__init__.py:165-169 re-exports HTTPError from .exceptions, so you can catch it as requests.HTTPError or requests.exceptions.HTTPError.

@@ -1,0 +1,20 @@
+The Authorization header is dropped in src/requests/sessions.py. Two methods are involved: one decides whether to strip it and one deletes it. I read these from the local checkout at v2.32.3, and the code0 index match points to the same lines.
+
+1. Where the header is deleted: rebuild_auth, src/requests/sessions.py:282-300
+Lines 290-292: the header is stripped only if the request already has an Authorization header and should_strip_auth(response.request.url, url) returns true. The first argument is the URL that produced the redirect response; the second is the new redirect target.
+Line 295: del headers["Authorization"] removes it. The comment at lines 293-294 says this is for redirects to a new host.
+Lines 297-300: after stripping, if trust_env is on, it looks up .netrc credentials for the new URL. If it finds any, prepare_auth adds a fresh Authorization header for the new host. So a cross-host redirect can still carry auth, but only the credentials .netrc has for that new host.
+2. How the decision is made: should_strip_auth, src/requests/sessions.py:127-157
+The URLs are compared with urlparse (lines 129-130), and the checks run in this order:
+
+Lines	Rule	Result
+131-132	hostname differs	Strip (the case you asked about)
+137-143	Same host, http on port 80 or no port → https on port 443 or no port	Keep. The comment at 133-136 says this is for backward compatibility and isn't in RFC 7235
+146-154	Scheme unchanged and both ports are the scheme's default port (DEFAULT_PORTS) or none, e.g. :80 ↔ no port	Keep
+157	Anything else	Strip if the port or the scheme changed
+So the host check runs first and returns before any scheme or port logic. A different hostname always strips the header. On the same host, a port change or a scheme change (other than the plain http→https upgrade) also strips it.
+
+3. Where it's called: resolve_redirects, src/requests/sessions.py:159-280
+Line 219: the new URL, after relative-URL joining and requoting at lines 214-217, is assigned to prepared_request.url.
+Line 246: self.rebuild_auth(prepared_request, resp) is called for each redirect, after the proxies are rebuilt at line 245 and before the request is sent at lines 265-274.
+Nearby headers are handled elsewhere: Cookie is always popped at line 235 and rebuilt from the cookie jar (lines 240-242). Proxy-Authorization is handled separately in rebuild_proxies (lines 318-329).

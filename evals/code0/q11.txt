@@ -1,0 +1,31 @@
+The length comes from one helper, super_len() in src/requests/utils.py:135-201. PreparedRequest calls it in two places and uses the result to choose between a Content-Length header and chunked transfer encoding. Everything below is from the local checkout, which has no uncommitted changes under src/.
+
+1. How super_len() gets the total size
+It tries these sources in order and uses the first one that applies:
+
+Strings are encoded first. A str is converted to UTF-8 bytes so the length counts bytes, not characters (utils.py:139-140).
+__len__: if the object supports len(), that value is used (utils.py:142-143).
+A .len attribute: used if there is no __len__, which covers some older file-like wrappers (utils.py:145-146).
+fileno() + os.fstat(): for real files, it reads the size on disk from os.fstat(fileno).st_size (utils.py:148-157).
+If fileno() raises io.UnsupportedOperation or AttributeError, this step is skipped. The AttributeError case covers objects returned by Tarfile.extractfile() (issue 5229) (utils.py:149-155).
+If the file's mode has no "b", it issues a FileModeWarning. The size on disk is in bytes, so for a file opened in text mode the length may be wrong (utils.py:161-172).
+2. Adjusting for the current read position
+If the object has tell(), it records the current position (utils.py:174-176).
+If tell() raises OSError (for example on stdin) and a size is already known, it sets the position equal to that size. The remaining length then works out to 0, so the body is sent chunked (utils.py:177-183).
+If no size has been found yet but the object has seek() (for example StringIO or BytesIO, which have no usable fileno), it seeks to the end with seek(0, 2) and reads tell() to get the size. It then seeks back to where it started, so a file that was partly read keeps its position (utils.py:185-194). If the seek fails with OSError, the size is set to 0 (utils.py:195-196).
+If nothing produced a size, it uses 0 (utils.py:198-199).
+The return value is max(0, total_length - current_position) (utils.py:201). That is the number of bytes still left to read, not the full file size.
+3. How the result becomes a header (src/requests/models.py)
+Streamed bodies. prepare_body treats data as a stream if it is iterable and is not a string, list, tuple or Mapping (models.py:517-522). For a stream:
+
+It calls super_len(data). If that raises TypeError, AttributeError or UnsupportedOperation, the length becomes None (models.py:525-528).
+It also saves body.tell() in _body_position so the body can be rewound if the request is redirected (models.py:532-541).
+If the length is truthy, it sets Content-Length. Otherwise it sets Transfer-Encoding: chunked (models.py:548-551).
+Other bodies (form data, multipart uploads, strings, and objects with .read() that don't count as streams) go through prepare_content_length (models.py:564):
+
+It calls super_len(body) and sets Content-Length only if the result is non-zero (models.py:574-579).
+If there is no body and the method is not GET or HEAD, it sets Content-Length: 0, unless that header was already set (models.py:580-586).
+What this means in practice
+A length of 0 never produces Content-Length: 0 for a stream; requests sends it chunked instead. That covers an empty file, a file read to the end, an unseekable pipe and a broken tell().
+
+The behaviours above are tested in tests/test_utils.py:62-152. That includes the partly-read file case, where super_len(foo) drops from 5 to 3 (lines 140-142), and the case where tell() raises an error (lines 86-95).

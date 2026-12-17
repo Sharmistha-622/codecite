@@ -1,0 +1,20 @@
+A Session picks an adapter by case-insensitive prefix matching on the URL. The longest matching prefix wins. All of this is in src/requests/sessions.py, read from the local checkout.
+
+1. Adapters live in an ordered mapping from prefix to adapter
+__init__ creates self.adapters as an OrderedDict (src/requests/sessions.py:447).
+It mounts two default HTTPAdapter instances, one for "https://" and one for "http://" (src/requests/sessions.py:448-449).
+2. mount() keeps the mapping sorted with longest prefixes first
+mount(prefix, adapter) stores the adapter under its prefix (src/requests/sessions.py:804). The docstring says adapters are "sorted in descending order by prefix length" (src/requests/sessions.py:802).
+It then collects every key shorter than the new prefix (src/requests/sessions.py:805). It pops each one and puts it back, which moves it to the end of the OrderedDict (src/requests/sessions.py:807-808).
+Net effect: a longer prefix always comes before a shorter one. For example, mounting "https://api.example.com/" puts it ahead of "https://".
+Prefixes of equal length are not reordered (the check at line 805 is a strict <), so they keep their insertion order.
+Re-mounting an existing prefix replaces its adapter. The prefix stays where it was in the dict, but shorter keys still get moved behind it, so the ordering holds.
+3. get_adapter() returns the first prefix that matches
+It walks self.adapters.items() in order (src/requests/sessions.py:787).
+It returns the first adapter whose prefix the URL starts with. Both sides are lowercased first, so matching ignores case (src/requests/sessions.py:788-789).
+Because mount() keeps longer prefixes first, the first match is also the most specific one. get_adapter() doesn't compare lengths itself; it relies on that ordering.
+If no prefix matches, it raises InvalidSchema("No connection adapters were found for ...") (src/requests/sessions.py:791-792). An ftp:// URL hits this on a default session.
+4. Where it is called
+Session.send() calls self.get_adapter(url=request.url) to choose the adapter for each prepared request (src/requests/sessions.py:696-697).
+One consequence
+The longest-first order is only maintained by mount(). If code writes to session.adapters directly, the ordering isn't enforced. In that case get_adapter() simply returns whatever matches first in insertion order.
