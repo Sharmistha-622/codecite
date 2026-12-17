@@ -58,8 +58,9 @@ python evals/run_eval.py external --answers evals/code0_answers.jsonl
 
 | Retriever | hit@1 | hit@5 | MRR |
 |---|---|---|---|
-| BM25 baseline | 17% | 58% | 0.35 |
-| _your improvements here_ | | | |
+| BM25 baseline (12 questions) | 17% | 58% | 0.35 |
+| + down-weight tests/ and docs/ | 46% | 69% | 0.58 |
+| + hybrid: BM25 + bge-small vectors, RRF fusion | 62% | 77% | 0.70 |
 
 | System | Grounded answers | Citations backed by evidence |
 |---|---|---|
